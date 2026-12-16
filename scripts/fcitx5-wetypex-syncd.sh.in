@@ -347,39 +347,66 @@ def _wl_clipboard_protocols(program, environment):
     return supported
 
 
-def _detect_visible_surface(environment):
-    """Query globals without reading the clipboard or creating a surface."""
-    if not environment.get("WAYLAND_DISPLAY"):
-        return False
-    if not wl_paste or not wl_copy:
-        return True
+def _advertised_protocols(environment):
+    """Query compositor globals without reading the clipboard or creating a surface."""
     result = clipboard_command(
         [clipboard_helper, "--wayland-clipboard-protocols"], environment)
     if result is None or result.returncode != 0:
         return None
-    advertised = set(result.stdout.decode("ascii", "replace").splitlines())
-    if not advertised:
-        return True
+    return set(result.stdout.decode("ascii", "replace").splitlines())
+
+
+def _wl_clipboard_compatible(advertised, environment):
+    if not wl_paste or not wl_copy:
+        return False
     supported = set(advertised)
     for program in (wl_paste, wl_copy):
         protocols = _wl_clipboard_protocols(program, environment)
         if protocols is None:
-            return None
+            return False
         supported.intersection_update(protocols)
-    return not supported
+    return bool(supported)
 
 
+_clipboard_backend = None
+_clipboard_backend_retry_at = 0
 _x11_environment_cache = None
 _x11_retry_at = 0
-_needs_visible_surface = None
 
 
-def surface_required(environment):
-    """Keep uncertain connections on the silent route; retry the probe later."""
-    global _needs_visible_surface
-    if _needs_visible_surface is None:
-        _needs_visible_surface = _detect_visible_surface(environment)
-    return _needs_visible_surface is not False
+def reset_clipboard_backend():
+    global _clipboard_backend, _clipboard_backend_retry_at
+    _clipboard_backend = None
+    _clipboard_backend_retry_at = 0
+
+
+def clipboard_backend(environment):
+    """Choose one clipboard channel for both reads and writes.
+
+    Native data-control through the helper comes first; wl-clipboard is only a
+    fallback when the installed version matches the compositor, and Qt through
+    XWayland is used only when no silent native channel is available.
+    """
+    global _clipboard_backend, _clipboard_backend_retry_at
+    if _clipboard_backend is not None:
+        return _clipboard_backend
+    if time.monotonic() < _clipboard_backend_retry_at:
+        return None
+    if not environment.get("WAYLAND_DISPLAY"):
+        _clipboard_backend = "x11"
+        return _clipboard_backend
+    advertised = _advertised_protocols(environment)
+    if advertised is None:
+        _clipboard_backend_retry_at = time.monotonic() + 2
+        return None
+    if advertised & {"zwlr_data_control_manager_v1",
+                     "ext_data_control_manager_v1"}:
+        _clipboard_backend = "native"
+    elif advertised and _wl_clipboard_compatible(advertised, environment):
+        _clipboard_backend = "wl-clipboard"
+    else:
+        _clipboard_backend = "xwayland"
+    return _clipboard_backend
 
 
 def _x11_environment(environment):
@@ -429,14 +456,39 @@ def _local_clipboard_silently(environment):
         return None
     return "empty", b"", hashlib.sha256(b"").hexdigest()
 
-def local_clipboard(environment):
-    """Return the one native clipboard item, not independent text/image slots."""
-    if surface_required(environment):
-        # wl-clipboard would pop a window and steal focus on every poll, which
-        # cancels an in-progress composition. Read through XWayland instead.
-        # An unavailable X11 connection or failed read must not fall back
-        # to a visible Wayland window. Skip this poll and keep input focus.
-        return _local_clipboard_silently(environment)
+def _native_clipboard(environment):
+    """Read the Wayland clipboard directly through data-control."""
+    result = clipboard_command(
+        [clipboard_helper, "--wayland-read"], environment)
+    if result is None:
+        return None
+    if result.returncode == 1:
+        return "empty", b"", hashlib.sha256(b"").hexdigest()
+    if result.returncode != 0:
+        reset_clipboard_backend()
+        return None
+    header, separator, payload = result.stdout.partition(b"\n")
+    if not separator:
+        reset_clipboard_backend()
+        return None
+    if header == b"text":
+        if not (0 < len(payload) <= 16384):
+            return None
+        try:
+            payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        return "text", payload, hashlib.sha256(payload).hexdigest()
+    if header == b"image":
+        if not (0 < len(payload) <= _MAX_IMAGE_BYTES):
+            return None
+        return "image", payload, hashlib.sha256(payload).hexdigest()
+    reset_clipboard_backend()
+    return None
+
+
+def _wl_clipboard(environment):
+    """Read through wl-paste when the installed wl-clipboard speaks data-control."""
     if wl_paste:
         advertised = clipboard_command([wl_paste, "--list-types"], environment)
         # wl-paste reports an absent selection as exit 1, not a successful
@@ -478,24 +530,20 @@ def local_clipboard(environment):
             return None
         return "empty", b"", hashlib.sha256(b"").hexdigest()
 
-    # A native pasteboard contains one logical item even if it advertises
-    # several representations. Prefer its image representation, like the
-    # original macOS ClipboardMonitor, then fall back to UTF-8 text.
-    image = clipboard_command([clipboard_helper, "--read-image"], environment)
-    if image and image.returncode == 0 and 0 < len(image.stdout) <= _MAX_IMAGE_BYTES:
-        return "image", image.stdout, hashlib.sha256(image.stdout).hexdigest()
-    if image is None or image.returncode != 1:
+    return None
+
+
+def local_clipboard(environment):
+    """Return the one native clipboard item, not independent text/image slots."""
+    backend = clipboard_backend(environment)
+    if backend is None:
         return None
-    text = clipboard_command([clipboard_helper, "--read-text"], environment)
-    if text and text.returncode == 0 and 0 < len(text.stdout) <= 16384:
-        try:
-            text.stdout.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-        return "text", text.stdout, hashlib.sha256(text.stdout).hexdigest()
-    if text is None or text.returncode != 1:
-        return None
-    return "empty", b"", hashlib.sha256(b"").hexdigest()
+    if backend == "native":
+        return _native_clipboard(environment)
+    if backend == "wl-clipboard":
+        return _wl_clipboard(environment)
+    # X11 and XWayland both read through Qt without creating a Wayland window.
+    return _local_clipboard_silently(environment)
 
 def stop_clipboard_owner():
     global clipboard_owner
@@ -521,12 +569,47 @@ def set_remote_clipboard(kind, content, environment, expected=None):
     # failure. Keep the remote cursor unchanged so the next poll can retry.
     if expected is not None and not clipboard_matches(expected, environment):
         return False
-    needs_surface = surface_required(environment)
-    if needs_surface:
-        environment = _x11_environment(environment)
-        if environment is None:
+    backend = clipboard_backend(environment)
+    if backend is None:
+        return False
+
+    def spawn_owner(arguments, target):
+        owner = None
+        try:
+            # A file avoids blocking the daemon while writing a large image to
+            # a helper that failed to initialize its display connection.
+            with tempfile.TemporaryFile() as payload:
+                payload.write(content)
+                payload.seek(0)
+                owner = subprocess.Popen(
+                    arguments, stdin=payload, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, env=target)
+            readable, _, _ = select.select([owner.stdout], [], [], 4)
+            ready = bool(readable and owner.stdout.readline() == b"ready\n")
+        except OSError:
+            ready = False
+        if not ready:
+            if owner:
+                if owner.poll() is None:
+                    owner.kill()
+                owner.wait()
+                owner.stdout.close()
+            return None
+        owner.stdout.close()
+        return owner
+
+    if backend == "native":
+        arguments = [clipboard_helper, "--wayland-copy", "--notify-ready"]
+        if kind == "image":
+            arguments.append("--image")
+        owner = spawn_owner(arguments, environment)
+        if owner is None:
+            reset_clipboard_backend()
             return False
-    if wl_copy and not needs_surface:
+        stop_clipboard_owner()
+        clipboard_owner = owner
+        return True
+    if backend == "wl-clipboard":
         mime = "image/png" if kind == "image" else "text/plain;charset=utf-8"
         try:
             result = subprocess.run([wl_copy, "--type", mime], input=content,
@@ -539,32 +622,16 @@ def set_remote_clipboard(kind, content, environment, expected=None):
             return False
         stop_clipboard_owner()
         return True
-    owner = None
-    try:
-        arguments = [clipboard_helper, "--notify-ready"]
-        if kind == "image":
-            arguments.append("--image")
-        # A file avoids blocking the daemon while writing a large image to
-        # a helper that failed to initialize its display connection.
-        with tempfile.TemporaryFile() as payload:
-            payload.write(content)
-            payload.seek(0)
-            owner = subprocess.Popen(
-                arguments, stdin=payload, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, env=environment)
-        readable, _, _ = select.select([owner.stdout], [], [], 4)
-        ready = bool(readable and owner.stdout.readline() == b"ready\n")
-    except OSError:
-        ready = False
-    if not ready:
-        if needs_surface:
-            _x11_environment_cache = None
-        if owner:
-            if owner.poll() is None:
-                owner.kill()
-            owner.wait()
+    environment = _x11_environment(environment)
+    if environment is None:
         return False
-    owner.stdout.close()
+    arguments = [clipboard_helper, "--notify-ready"]
+    if kind == "image":
+        arguments.append("--image")
+    owner = spawn_owner(arguments, environment)
+    if owner is None:
+        _x11_environment_cache = None
+        return False
     stop_clipboard_owner()
     clipboard_owner = owner
     return True

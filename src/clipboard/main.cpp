@@ -1,3 +1,5 @@
+#include "wayland_clipboard.hpp"
+
 #include <QBuffer>
 #include <QClipboard>
 #include <QFile>
@@ -60,6 +62,51 @@ int main(int argc, char **argv) {
   // Query only the registry, before Qt can initialize a clipboard or surface.
   if (argc == 2 && std::strcmp(argv[1], "--wayland-clipboard-protocols") == 0)
     return clipboardProtocols();
+  if (argc == 2 && std::strcmp(argv[1], "--wayland-read") == 0) {
+    std::string kind;
+    std::string payload;
+    switch (waylandReadClipboard(kind, payload)) {
+    case WaylandClipboardStatus::Ok:
+      std::fwrite(kind.data(), 1, kind.size(), stdout);
+      std::fputc('\n', stdout);
+      if (!payload.empty())
+        std::fwrite(payload.data(), 1, payload.size(), stdout);
+      return std::fflush(stdout) == 0 ? 0 : 2;
+    case WaylandClipboardStatus::Empty:
+      return 1;
+    default:
+      return 2;
+    }
+  }
+  if (argc >= 2 && std::strcmp(argv[1], "--wayland-copy") == 0) {
+    bool image = false;
+    bool notifyReady = false;
+    for (int index = 2; index < argc; ++index) {
+      if (std::strcmp(argv[index], "--image") == 0)
+        image = true;
+      else if (std::strcmp(argv[index], "--notify-ready") == 0)
+        notifyReady = true;
+    }
+    const size_t limit = image ? 8388608 : 65536;
+    std::string payload;
+    char buffer[16384];
+    while (payload.size() <= limit) {
+      const size_t count = std::fread(buffer, 1, sizeof(buffer), stdin);
+      if (count == 0)
+        break;
+      payload.append(buffer, count);
+    }
+    if (payload.empty() || payload.size() > limit)
+      return 2;
+    if (image) {
+      static const unsigned char signature[8] = {0x89, 0x50, 0x4E, 0x47,
+                                                 0x0D, 0x0A, 0x1A, 0x0A};
+      if (payload.size() < sizeof(signature) ||
+          std::memcmp(payload.data(), signature, sizeof(signature)) != 0)
+        return 2;
+    }
+    return waylandCopyClipboard(payload, image, notifyReady);
+  }
   QGuiApplication app(argc, argv);
   const QStringList arguments = app.arguments();
   if (arguments.contains("--read-text")) {

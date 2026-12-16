@@ -34,6 +34,10 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(JSONC REQUIRED IMPORTED_TARGET json-c)
 pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
 pkg_check_modules(WETYPE_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+find_program(WETYPE_WAYLAND_SCANNER wayland-scanner)
+if(NOT WETYPE_WAYLAND_SCANNER)
+  message(FATAL_ERROR "wayland-scanner is required")
+endif()
 find_package(Threads REQUIRED)
 set(WETYPE_QT_VERSION "AUTO" CACHE STRING "UI toolkit: AUTO, 5 or 6")
 set_property(CACHE WETYPE_QT_VERSION PROPERTY STRINGS AUTO 5 6)
@@ -100,7 +104,29 @@ target_compile_definitions(fcitx5-wetypex-settings PRIVATE
   WETYPE_VOICE_TOOL="${CMAKE_INSTALL_FULL_BINDIR}/fcitx5-wetypex-voice"
   WETYPE_RUNTIME_PROFILES="${CMAKE_INSTALL_FULL_DATADIR}/fcitx5-wetypex/runtime-profiles.json"
   WETYPE_VERSION="${PROJECT_VERSION}-${WETYPE_PACKAGE_RELEASE}")
-add_executable(fcitx5-wetypex-clipboard-set src/clipboard/main.cpp)
+set(WETYPE_EXT_DATA_CONTROL_XML
+  "${CMAKE_CURRENT_SOURCE_DIR}/data/wayland/ext-data-control-v1.xml")
+set(WETYPE_WLR_DATA_CONTROL_XML
+  "${CMAKE_CURRENT_SOURCE_DIR}/data/wayland/wlr-data-control-unstable-v1.xml")
+add_custom_command(OUTPUT ext-data-control-v1.h ext-data-control-v1.c
+  COMMAND "${WETYPE_WAYLAND_SCANNER}" client-header
+    "${WETYPE_EXT_DATA_CONTROL_XML}" ext-data-control-v1.h
+  COMMAND "${WETYPE_WAYLAND_SCANNER}" private-code
+    "${WETYPE_EXT_DATA_CONTROL_XML}" ext-data-control-v1.c
+  DEPENDS "${WETYPE_EXT_DATA_CONTROL_XML}" VERBATIM)
+add_custom_command(OUTPUT wlr-data-control-unstable-v1.h
+    wlr-data-control-unstable-v1.c
+  COMMAND "${WETYPE_WAYLAND_SCANNER}" client-header
+    "${WETYPE_WLR_DATA_CONTROL_XML}" wlr-data-control-unstable-v1.h
+  COMMAND "${WETYPE_WAYLAND_SCANNER}" private-code
+    "${WETYPE_WLR_DATA_CONTROL_XML}" wlr-data-control-unstable-v1.c
+  DEPENDS "${WETYPE_WLR_DATA_CONTROL_XML}" VERBATIM)
+add_executable(fcitx5-wetypex-clipboard-set src/clipboard/main.cpp
+  src/clipboard/wayland_clipboard.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1.c
+  ${CMAKE_CURRENT_BINARY_DIR}/wlr-data-control-unstable-v1.c)
+target_include_directories(fcitx5-wetypex-clipboard-set
+  PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(fcitx5-wetypex-clipboard-set PRIVATE ${WETYPE_QT_PACKAGE}::Gui PkgConfig::WETYPE_WAYLAND)
 add_library(wetypex-config-ui MODULE src/configui/main.cpp)
 set_target_properties(wetypex-config-ui PROPERTIES AUTOMOC TRUE PREFIX "lib"
@@ -306,7 +332,6 @@ if(WETYPE_VOICE_PAD)
     install(TARGETS wetypex-voice-overlay-wayland
       RUNTIME DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
   endif()
-  find_program(WETYPE_WAYLAND_SCANNER wayland-scanner)
   pkg_check_modules(VOICE_XKBCOMMON QUIET IMPORTED_TARGET xkbcommon)
   if(WETYPE_WAYLAND_SCANNER AND TARGET PkgConfig::VOICE_XKBCOMMON)
     set(protocol "${CMAKE_CURRENT_SOURCE_DIR}/data/wayland/virtual-keyboard-unstable-v1.xml")

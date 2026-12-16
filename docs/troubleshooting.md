@@ -186,13 +186,15 @@ fcitx5-wetypex-account sync-now
 
 ### 跨设备剪贴板没有同步
 
-确认设备组的 `func_switch` 包含剪贴板位 `1`。Wayland 需要 `wl-copy` 与 `wl-paste`，X11 需要可用的 Qt 剪贴板。同步守护进程使用文件锁保证单实例，请勿手动另行运行。
+确认设备组的 `func_switch` 包含剪贴板位 `1`。Wayland 下，剪贴板助手直接使用合成器公布的 `ext-data-control` 或 `wlr-data-control` 协议读写原生剪贴板，不要求 `wl-clipboard` 的版本；合成器没有提供 data-control 协议时才回退到兼容的 `wl-copy`/`wl-paste` 或 Qt/XWayland。X11 需要可用的 Qt 剪贴板。同步守护进程使用文件锁保证单实例，请勿手动另行运行。
+
+如果只有手机→电脑生效、电脑复制不出现到手机，先检查 `~/.local/share/fcitx5-wetypex/state/sync-runtime.json` 的 `local_kind` 是否一直是 `empty`。原生 Wayland 剪贴板与 XWayland 剪贴板是两份独立的剪贴板，读取通道不一致时会出现这种单向不同步。可用 `fcitx5-wetypex-clipboard-set --wayland-read` 在原生 Wayland 应用中复制后确认能读到内容（首行 `text` 或 `image`）。
 
 ### 输入框周期性失焦，候选框消失并留下拼音
 
 在 Ubuntu 26.04、Plasma/KWin 6.6.6、wl-clipboard 2.2.1 上曾观察到：剪贴板同步轮询时 `wl-paste` 的临时窗口获得焦点，打断未完成的拼音，普通 Fcitx 拼音和浏览器也受影响。原因是旧版 wl-clipboard 只支持 `wlr-data-control`，部分 KWin 版本只公布 `ext-data-control`；wl-clipboard 从 2.3 开始支持后者。
 
-当前同步守护进程先通过剪贴板助手查询 Wayland registry，再核对 `wl-paste`、`wl-copy` 的版本。探测只列举协议，不读取剪贴板，也不创建窗口。两者兼容时使用原生 Wayland；缺少共同协议或状态不明时，通过 Qt/XWayland 以无窗口方式读写；无窗口连接失败时跳过本轮稍后重试，不会退回可能抢焦点的 `wl-paste`/`wl-copy`。X11 连接使用 `DISPLAY` 和实际可用的认证配置，也支持未显式设置 `XAUTHORITY` 的会话。
+剪贴板助手通过 Wayland registry 探测协议，不读取剪贴板，也不创建窗口；只要合成器公布 `zwlr_data_control_manager_v1` 或 `ext_data_control_manager_v1`，同步守护进程就通过助手直接读写原生剪贴板，不再调用旧版 `wl-paste`/`wl-copy`。仅在助手没有可用原生协议时，才核对 `wl-paste`、`wl-copy` 的版本决定是否使用它们；缺少共同协议或状态不明时，通过 Qt/XWayland 以无窗口方式读写；无窗口连接失败时跳过本轮稍后重试，不会退回可能抢焦点的 `wl-paste`/`wl-copy`。X11 连接使用 `DISPLAY` 和实际可用的认证配置，也支持未显式设置 `XAUTHORITY` 的会话。
 
 查看当前桌面公布的协议（空输出表示没有受支持的 data-control 协议）：
 
