@@ -114,6 +114,45 @@ env GTK_IM_MODULE=fcitx application --ozone-platform=x11
 
 Arch 的模块包为 `fcitx5-gtk`，Debian/Ubuntu 通常为 `fcitx5-frontend-gtk3`，版本应与当前 Fcitx 框架匹配。可把命令写入该应用的用户级 `.desktop` 启动项，保留原命令中的路径和占位参数。这些调整只作用于对应应用。
 
+### 钉钉（Qt5/XWayland）聊天输入框无法使用输入法
+
+现象：在 KDE Plasma Wayland 会话中，Fcitx5 和 WeTypeX 在其他应用正常，钉钉聊天输入框获得焦点后仍无法切换或输入中文。钉钉自带 Qt 5.15，并通过 xcb 平台插件运行在 XWayland。
+
+原因：Qt5 只在启动时读取 `QT_IM_MODULE` 决定输入法模块。该变量未设置时，xcb 平台固定加载 `compose` 输入上下文，不会加载 Fcitx5 的 Qt 插件，也不会向 Fcitx5 注册输入上下文，所以快捷键和候选都不生效。`XMODIFIERS=@im=fcitx` 和 XIM 服务不能替代：Qt5 的 xcb 平台不支持 XIM。`fcitx5-diagnose` 可能仍显示钉钉的 D-Bus 输入上下文，但那来自内嵌 Chromium/GTK 层，聊天框使用的 Qt 输入框不在其中。Qt 6.7 起提供的 `QT_IM_MODULES` 回退列表同样不被 Qt5 读取。
+
+处理：只给钉钉的启动项设置 `QT_IM_MODULE=fcitx`，不要修改系统安装目录下的 `Elevator.sh`。创建用户级包装脚本：
+
+```sh
+mkdir -p ~/.local/bin
+cat > ~/.local/bin/dingtalk-ime <<'EOF'
+#!/bin/sh
+export QT_IM_MODULE=fcitx
+exec /opt/apps/com.alibabainc.dingtalk/files/Elevator.sh "$@"
+EOF
+chmod 755 ~/.local/bin/dingtalk-ime
+```
+
+把 `/usr/share/applications/com.alibabainc.dingtalk.desktop` 复制到 `~/.local/share/applications/`，将 `Exec=` 改为（`~` 不会在启动项中展开，写成绝对路径）：
+
+```ini
+Exec=/home/<用户>/.local/bin/dingtalk-ime %u
+```
+
+若存在 `~/.config/autostart/com.alibabainc.dingtalk.desktop`，也把其中的 `Exec=` 改为同一行。随后完整退出钉钉（包括托盘中的进程）再重新打开；从菜单或自启再次启动时都会使用包装脚本。
+
+验证：在聊天框获得焦点后切换到中文（WeTypeX 默认 `Shift`），输入拼音应出现候选并正常上屏。需要确认启动环境时，找到钉钉主进程并检查：
+
+```sh
+pgrep -af com.alibabainc.dingtalk
+pid=<主进程 PID>
+tr '\0' '\n' < /proc/$pid/environ | grep '^QT_IM_MODULE='
+lsof -p "$pid" | grep 'platforminputcontexts'
+```
+
+环境变量应为 `QT_IM_MODULE=fcitx`，插件加载应为 `libfcitx5platforminputcontextplugin.so`，而不是 `libcomposeplatforminputcontextplugin.so`。
+
+说明：此方案只作用于钉钉，不全局设置 `QT_IM_MODULE`。KDE Plasma Wayland 下全局设置会影响原生 Qt 应用，可能引起候选窗闪烁并让 KDE 的输入法设置给出提示。钉钉升级若改变启动脚本路径，需要按新路径调整包装脚本。其他 Qt5/XWayland 应用出现同样问题时，也按应用单独包装。
+
 ### Chrome 的地址栏与网页引号行为不同
 
 先按[自动配对标点规则](input-handling.md#自动配对标点)逐次检查输入结果。原版会根据光标前后文字和选区决定是否配对；客户端提供的上下文不同，结果也可能不同。特别是 Chromium 的部分 GTK 输入法桥接不提供周边文本，此时输入法无法确认光标是否已经位于一对符号之间。
