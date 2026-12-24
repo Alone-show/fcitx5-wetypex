@@ -54,6 +54,8 @@ FCITX_CONFIGURATION(
     Option<bool> smartInput{this, "SmartInput", "智能拼写", true};
     Option<bool> englishCompletion{this, "EnglishCompletion", "英文单词补全",
                                    false};
+    Option<bool> englishEnterCommit{this, "EnglishEnterCommit",
+                                    "英文候选回车直接上屏", true};
     Option<bool> emojiRecommend{this, "EmojiRecommend", "表情和颜文字推荐",
                                 true};
     Option<bool> wechatEmoji{this, "WechatEmoji",

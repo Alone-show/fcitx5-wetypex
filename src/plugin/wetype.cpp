@@ -1894,6 +1894,8 @@ class WeType : public InputMethodEngineV2 {
         !wire::get(j.get(), "smart_input") ||
         json_object_get_boolean(wire::get(j.get(), "smart_input")));
     input->englishCompletion.setValue(boolSetting("english_completion", false));
+    input->englishEnterCommit.setValue(
+        boolSetting("english_enter_commit", true));
     input->emojiRecommend.setValue(
         !wire::get(j.get(), "emoji_recommend") ||
         json_object_get_boolean(wire::get(j.get(), "emoji_recommend")));
@@ -2093,6 +2095,8 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "double_pinyin_scheme", int64_t(*input.doublePinyin));
     wire::put(json.get(), "smart_input", bool(*input.smartInput));
     wire::put(json.get(), "english_completion", bool(*input.englishCompletion));
+    wire::put(json.get(), "english_enter_commit",
+              bool(*input.englishEnterCommit));
     wire::put(json.get(), "emoji_recommend", bool(*input.emojiRecommend));
     wire::put(json.get(), "wechat_emoji", bool(*input.wechatEmoji));
     wire::put(json.get(), "normal_emoji", bool(*input.normalEmoji));
@@ -3176,6 +3180,16 @@ class WeType : public InputMethodEngineV2 {
         word->select(ic, selectWithSpace);
         return true;
       }
+    }
+    const bool plainEnter = !commandModifiers &&
+        !key.states().test(KeyState::Shift) &&
+        (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter);
+    if (plainEnter && *config_.input->englishEnterCommit && candidates &&
+        candidates->size()) {
+      // Commit the letters as typed instead of letting Enter insert a newline.
+      commitEnglishWord(ic, s);
+      panel(ic, s);
+      return true;
     }
     if (s->englishWord.empty())
       return false;

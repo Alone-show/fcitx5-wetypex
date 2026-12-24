@@ -1308,6 +1308,11 @@ int main(int argc, char **argv) {
        row("英文单词补全", "英文模式下按词频显示候选，按空格补全首项",
            toggle(wetype::settingBool(settings.value("english_completion"), false),
                   true, "english_completion")),
+       row("英文候选回车直接上屏",
+           "有英文补全候选时按回车只上屏已输入内容，不换行",
+           toggle(wetype::settingBool(
+                      settings.value("english_enter_commit"), true),
+                  true, "english_enter_commit")),
        row("表情和颜文字推荐", {}, emojiSetup, 50)}));
   auto *languageSetup = new QPushButton("设置..."),
        *fuzzySetup = new QPushButton("设置...");
