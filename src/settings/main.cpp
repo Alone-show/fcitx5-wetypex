@@ -1384,6 +1384,11 @@ int main(int argc, char **argv) {
        row("符号自动补全", "自动补全成对符号的右半部分",
            toggle(wetype::settingBool(settings.value("symbol_auto_pair"), true),
                   true, "symbol_auto_pair")),
+       row("网址/邮箱输入框用数字选词",
+           "关闭后，地址栏、网址或邮箱输入框中的 0–9 一律按字面输入",
+           toggle(wetype::settingBool(
+                      settings.value("address_digit_candidates"), true),
+                  true, "address_digit_candidates")),
        row("默认输入语言（中文/英文）", {}, languageSetup, 52),
        row("模糊拼音", {}, fuzzySetup, 52)}));
   input.body->addWidget(rowsCard(

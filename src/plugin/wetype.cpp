@@ -1912,6 +1912,8 @@ class WeType : public InputMethodEngineV2 {
     input->symbolAutoPair.setValue(
         !wire::get(j.get(), "symbol_auto_pair") ||
         json_object_get_boolean(wire::get(j.get(), "symbol_auto_pair")));
+    input->addressDigitCandidates.setValue(
+        boolSetting("address_digit_candidates", true));
     input->standalone.setValue(!networkEnabled_);
     input->chinesePunctuation.setValue(chinesePunctuation_);
     input->rememberPunctuation.setValue(remember);
@@ -2109,6 +2111,8 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "symbol_auto_change", bool(*input.symbolAutoChange));
     wire::put(json.get(), "decimal_before_space", bool(*input.decimalBeforeSpace));
     wire::put(json.get(), "symbol_auto_pair", bool(*input.symbolAutoPair));
+    wire::put(json.get(), "address_digit_candidates",
+              bool(*input.addressDigitCandidates));
     wire::put(json.get(), "cloud_candidates", bool(*input.cloudCandidates));
     wire::put(json.get(), "standalone", bool(*input.standalone));
     wire::put(json.get(), "default_language",
@@ -5487,10 +5491,23 @@ public:
     const bool editableSpelling = !s->preedit.empty() && !s->editableBegin &&
         !s->fullWidth && !s->vMode && s->vMenu == VMenu::None &&
         *config_.input->mode != wetype_config::InputMode::Wubi;
-    const bool address = editableSpelling &&
+    // A browser address bar or an email/URL field reports Email/Url even
+    // while the user is typing ordinary Chinese. Keep that flag for literal
+    // address punctuation, but only treat digits as part of an address once
+    // the spelling itself contains an address separator. Otherwise 1-9 must
+    // still select candidates, as in any other text field.
+    const bool addressField = editableSpelling &&
         (ic->capabilityFlags().test(CapabilityFlag::Email) ||
-         ic->capabilityFlags().test(CapabilityFlag::Url) ||
-         s->preedit.find_first_of("@._+-") != std::string::npos);
+         ic->capabilityFlags().test(CapabilityFlag::Url));
+    const bool addressText = editableSpelling &&
+        s->preedit.find_first_of("@._+-") != std::string::npos;
+    // Optional legacy behavior: treat every digit in an email/URL field as
+    // address text. By default such a field still uses 1-9 for candidates
+    // until its composition contains an address separator.
+    const bool digitIsAddress =
+        addressText || (addressField &&
+                        !*config_.input->addressDigitCandidates);
+    const bool address = addressField || addressText;
     bool pageDown =
         sym == FcitxKey_Page_Down ||
         key.checkKeyList(instance_->globalConfig().defaultNextPage()) ||
@@ -5741,7 +5758,7 @@ public:
         sym == FcitxKey_minus;
     if (editableSpelling && !commandModifiers && !keypadOperator &&
         (addressSeparator || sym == FcitxKey_at ||
-         (address && sym >= FcitxKey_0 && sym <= FcitxKey_9)) &&
+         (digitIsAddress && sym >= FcitxKey_0 && sym <= FcitxKey_9)) &&
         !hasPunctuationMapping(s, char(sym), false)) {
       const bool literal = address || sym == FcitxKey_at;
       // A period after Chinese input still commits the word and its full

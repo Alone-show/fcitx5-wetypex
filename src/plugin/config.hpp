@@ -74,6 +74,8 @@ FCITX_CONFIGURATION(
     Option<bool> decimalBeforeSpace{this, "DecimalBeforeSpace",
                                     "数字后的句号遇空格转为小数点", false};
     Option<bool> symbolAutoPair{this, "SymbolAutoPair", "符号自动补全", true};
+    Option<bool> addressDigitCandidates{
+        this, "AddressDigitCandidates", "网址/邮箱输入框用数字选词", true};
     Option<DefaultLanguage> defaultLanguage{
         this, "DefaultLanguage", "默认输入语言", DefaultLanguage::Chinese};
     Option<bool> fuzzyNl{this, "FuzzyNl", "模糊拼音 n/l", false};
